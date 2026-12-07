@@ -1,0 +1,7 @@
+node_modules/
+.schema.*/
+*.tgz
+*.sqlite*
+.env
+.env.*
+.DS_Store

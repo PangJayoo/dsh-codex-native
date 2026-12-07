@@ -1,0 +1,19 @@
+{
+  "name": "dsh-codex-native",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/PangJayoo/dsh-codex-native.git" },
+  "description": "Native Codex task delegation and persistent threads for DeepSeek Harness",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": ["*.js", "cordis.patch.yml", "locale/*.json", "icon.svg", "README.md"],
+  "engines": { "node": ">=22.13.0", "dsh": ">=0.2.2-rc.5 <0.3.0" },
+  "dependencies": { "@deepseek-ai/schemastery": "3.19.0" },
+  "scripts": { "test": "node --test test/*.test.js" },
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}
