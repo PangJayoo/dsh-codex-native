@@ -1,80 +1,82 @@
 # Codex 原生委派
 
-在 DeepSeek Harness（DSH）里把开发、排查和评审任务交给本机 Codex。使用已有的 ChatGPT 登录，无需在 DSH 中配置 Codex API Key。
+[![npm version](https://img.shields.io/npm/v/@pangjayoo/dsh-codex-native)](https://www.npmjs.com/package/@pangjayoo/dsh-codex-native) [![license](https://img.shields.io/npm/l/@pangjayoo/dsh-codex-native)](./LICENSE)
+
+在 DeepSeek Harness（DSH）里把开发、排查与评审任务委派给本机 Codex：沿用 ChatGPT 登录与原生 GPT 模型，DSH 负责拆解与验收，Codex 负责执行，无需在 DSH 中配置 API Key。
 
 ## 功能
 
-- **具名线程**：并行委派多个任务，重启 DSH 后也能在原会话里继续指定线程。
-- **任务控制**：查看实时进度、追加指令、取消任务和读取结果。
-- **原生评审**：评审未提交改动、对比基线分支，或指定评审重点。
-- **权限配置**：默认只读，可按需允许工作区写入或启用交互审批。
+- **具名线程**：多个任务并行委派，DSH 重启后在原会话续接指定线程。
+- **全程可控**：实时进度、运行中追加指令、取消、分页读取结果。
+- **原生评审**：未提交改动、基线分支对比或自定义重点，均由 Codex 原生评审执行。
+- **权限分层**：默认只读，按需开放工作区写入或交互审批。
 
-## 它是怎么工作的
+## 工作原理
 
-DSH 和 Codex 各司其职：DSH 负责拆任务、写任务书和验收；Codex 用你自己的 ChatGPT 账号跑原生 GPT 模型、原生工具和原生评审。
+DSH 与 Codex 分工明确：DSH 组织任务书、跟踪进度并复核结果；Codex 以 ChatGPT 登录运行原生 GPT 模型、原生工具与原生评审。
 
 ```mermaid
 flowchart LR
-    A[你在 DSH 里说一句话] --> B[DSH 组织任务书<br/>派发到具名线程]
+    A[在 DSH 中提出任务] --> B[组织任务书<br/>派发到具名线程]
     B --> C[Codex App Server<br/>原生模型 · 原生工具]
     C -->|实时进度| D[DSH 后台任务视图]
-    C -->|最终结果| E[DSH 复核与追问]
-    E -->|只发增量| C
+    C -->|最终结果| E[复核与追问]
+    E -->|仅发送增量| C
 ```
 
-- **走官方协议**：直连 Codex 的 App Server（VS Code 插件同款通道），不是解析终端文本，所以逐字进度、运行中追加指令、交互审批都是原生能力。
-- **线程是原生的**：每个具名任务对应 Codex 自己的持久线程，DSH 重启后找回的仍是同一条；追问只发送新增内容，不重传历史。
-- **省 token**：进度只显示在 DSH 后台任务视图，不会反复进入模型上下文；用 `/codex-native` 命令操作则完全不消耗 DSH 模型。
-- **权限收紧**：任务默认只读；写入需显式申请且限定在工作区内，交互模式下每个高风险操作都单独经你确认。
+- **官方协议接入**：直连 Codex App Server（VS Code 插件同款通道），不解析终端输出；逐字进度、轮中追加、交互审批均为原生能力。
+- **原生持久线程**：每个具名任务对应 Codex 独立线程，重启后恢复同一线程；追问只携带新增内容，不重传历史。
+- **不占用模型上下文**：进度仅展示于后台任务视图；`/codex-native` 命令完全绕过 DSH 模型。
+- **权限收敛**：任务默认只读；写入需显式申请并限定在工作区内，交互模式下每个高风险操作单独确认。
 
 ## 安装
 
-准备 macOS 或 Linux、DSH `0.2.2-rc.5` 或受支持的后续 `0.2.x` 版本，以及 Codex CLI `0.170.x` 或后续 `0.x` 版本（推荐 `0.173.0`）。Windows 不支持；自行部署 DSH 时需要 Node.js ≥22.13。先在终端运行 `codex login status` 确认使用 ChatGPT 登录，未登录时运行 `codex login`。
+前置条件：
 
-在 **插件 → 添加插件** 中输入：
+- macOS 或 Linux，Windows 暂不支持；自行部署 DSH 需 Node.js ≥ 22.13。
+- DSH `0.2.2-rc.5` 或受支持的后续 `0.2.x` 版本。
+- Codex CLI `0.170.x` 或后续 `0.x` 版本（推荐 `0.173.0`），且已执行 `codex login` 完成 ChatGPT 登录。
+
+在 **插件 → 添加插件** 输入包名：
 
 ```text
 @pangjayoo/dsh-codex-native
 ```
 
-以后发布新版本时，插件页会直接提示，点击即可更新。也可以从 [Releases](https://github.com/PangJayoo/dsh-codex-native/releases) 下载 `.tgz` 后选择本地文件安装。
-
-安装后在一个具体的项目工作区内打开会话；不要把整个用户目录作为项目工作区。
+新版本发布后，插件页会提示更新，确认即升级；亦可从 [Releases](https://github.com/PangJayoo/dsh-codex-native/releases) 下载 `.tgz` 本地安装。安装后在具体的项目工作区内打开会话，勿将整个用户目录作为工作区。
 
 ## 使用
 
-可以直接告诉 DSH：
+向 DSH 描述任务即可，例如：
 
-> 让 Codex 用 `search-fix` 线程定位搜索回归，范围限于搜索模块。找出原因并给出修复建议，排查方法由 Codex 决定。
+> 让 Codex 用 `search-fix` 线程定位搜索回归，范围限于搜索模块；给出原因与修复建议，排查方法由 Codex 决定。
 
-要继续同一条线程，只需告诉 DSH 新的要求，例如「继续 `search-fix`：也检查 Unicode 输入」。如需独立评审，另建 `search-review`。
+续接同一线程只需补充新要求，如「继续 `search-fix`：补充 Unicode 输入场景」；独立评审另起 `search-review`。
 
 | 操作 | 入口 |
 |---|---|
-| 直接启动只读任务 | `/codex-native start NAME 任务说明` |
+| 启动只读任务 | `/codex-native start NAME 任务说明` |
 | 续聊 | `/codex-native resume NAME 新信息` |
-| 查看实时进度 | DSH 后台任务视图 |
-| 查看线程和状态 | `/codex-native list`、`/codex-native status NAME` |
-| 读取结果 | `/codex-native result NAME [OFFSET]`；按返回的 `next` 继续阅读 |
-| 轮中追加指令 | `/codex-native steer NAME 新要求`；原生评审不支持此操作 |
-| 取消当前轮 | `/codex-native cancel NAME` |
-| 发起原生评审 | 告诉 DSH 使用 Codex 原生评审，并指定改动范围或重点 |
+| 实时进度 | DSH 后台任务视图 |
+| 线程与状态 | `/codex-native list`、`/codex-native status NAME` |
+| 读取结果 | `/codex-native result NAME [OFFSET]`，按返回的 `next` 翻页 |
+| 轮中追加 | `/codex-native steer NAME 新要求`（原生评审不支持） |
+| 取消 | `/codex-native cancel NAME` |
+| 发起评审 | 告知 DSH 使用 Codex 原生评审，并指定改动范围或重点 |
 
-`/codex-native` 命令不调用 DSH 模型。线程名称由小写字母、数字和连字符组成，以字母或数字开头，最多 48 个字符。请在创建线程的 DSH 会话中续聊；每条线程一次只运行一轮。并行写任务请使用独立工作目录。取消不会撤销已完成的改动。
+`/codex-native` 命令不调用 DSH 模型。线程名由小写字母、数字与连字符组成，以字母或数字开头，不超过 48 个字符；请在创建线程的会话中续聊，同一时刻每条线程仅运行一轮；并行写任务使用独立工作目录；取消不回滚已完成的改动。
 
 ## 配置
 
-| 字段 | 默认值 | 用途 |
+| 字段 | 默认值 | 说明 |
 |---|---|---|
-| `enabled` | `true` | 启停工具和命令 |
-| `preferCodex` | `true` | 让 DSH 优先委派实质性开发、排查和评审任务；关闭后仍可显式调用 |
-| `codexPath` | `codex` | Codex CLI 路径；Mac 上也可填写 `/opt/homebrew/bin/codex` |
-| `allowedRoots` | `[]` | 默认限于当前项目；填写后只允许列出的绝对目录及其子目录 |
-| `access` | `workspace-write` | 插件权限上限；任务仍默认只读，写入需显式请求 `workspace-write` |
-| `maxConcurrent` | `2` | 插件并发上限，范围 1–8 |
-| `timeoutMinutes` | `30` | 每轮超时，范围 1–240 分钟 |
-| `stateDirectory` | DSH Home 下的 `codex-native` | 本机私有状态目录；如自行设置，请使用绝对路径并在升级时保留 |
+| `enabled` | `true` | 启停插件工具与命令 |
+| `preferCodex` | `true` | 优先委派实质性开发、排查与评审任务；关闭后仍可显式调用 |
+| `codexPath` | `codex` | Codex CLI 路径，可填写绝对路径（如 `/opt/homebrew/bin/codex`） |
+| `allowedRoots` | `[]` | 默认限于当前项目；配置后仅允许所列绝对目录及其子目录 |
+| `access` | `workspace-write` | 插件权限上限；任务默认只读，写入需显式申请 `workspace-write` |
+| `maxConcurrent` | `2` | 并发上限，1–8 |
+| `timeoutMinutes` | `30` | 单轮超时（分钟），1–240 |
+| `stateDirectory` | DSH Home 下 `codex-native` | 本机状态目录；自定义时使用绝对路径，升级时保留 |
 
-要使用交互审批，将 `access` 设为 `interactive`，确保 DSH 会话允许询问且有相应权限，并请 DSH 以交互模式委派该任务。批准只适用于当前请求。
-
-停用插件会停止它正在运行的任务，已保存的线程可在重新启用后继续。升级或回退时保留状态目录。
+交互审批需将 `access` 设为 `interactive`，并确保 DSH 会话允许询问且具备相应权限；批准仅对当前请求生效。停用插件会终止其运行中的任务，已保存线程可在重新启用后续接；升级或回退时保留状态目录。
