@@ -1,4 +1,4 @@
 - insert:
     - id: codex-native
-      name: dsh-codex-native
+      name: '@pangjayoo/dsh-codex-native'
       config: {}

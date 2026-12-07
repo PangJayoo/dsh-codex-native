@@ -1,8 +1,8 @@
 {
-  "name": "dsh-codex-native",
+  "name": "@pangjayoo/dsh-codex-native",
   "version": "1.0.0",
-  "private": true,
   "license": "MIT",
+  "publishConfig": { "access": "public" },
   "repository": { "type": "git", "url": "git+https://github.com/PangJayoo/dsh-codex-native.git" },
   "description": "Native Codex task delegation and persistent threads for DeepSeek Harness",
   "type": "module",

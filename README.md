@@ -13,29 +13,13 @@
 
 准备 macOS 或 Linux、DSH `0.2.2-rc.5` 或受支持的后续 `0.2.x` 版本，以及 Codex CLI `0.170.x` 或后续 `0.x` 版本（推荐 `0.173.0`）。Windows 不支持；自行部署 DSH 时需要 Node.js ≥22.13。先在终端运行 `codex login status` 确认使用 ChatGPT 登录，未登录时运行 `codex login`。
 
-### 方式一：插件市场索引（推荐，可一键更新）
-
-1. 打开 DSH 的 **插件 → 发现**，添加索引源：
-
-   ```text
-   https://raw.githubusercontent.com/PangJayoo/dsh-codex-native/main/market/index.json
-   ```
-
-2. 搜索「Codex 原生委派」并安装。以后发布新版本时，同一页面会显示更新，点击即可升级。
-
-### 方式二：直接输入 GitHub 地址
-
 在 **插件 → 添加插件** 中输入：
 
 ```text
-github:PangJayoo/dsh-codex-native
+@pangjayoo/dsh-codex-native
 ```
 
-DSH 要求 GitHub 来源带 `github:` 前缀，直接输入 `PangJayoo/dsh-codex-native` 会被当作 npm 包名拒绝。这种安装方式没有更新通道：升级时先在插件页移除，再输入 `github:PangJayoo/dsh-codex-native#<新版本标签>` 重新安装。线程绑定和任务状态保存在 DSH Home 下，移除和重装不影响。
-
-### 方式三：本地安装包
-
-从 [Releases](https://github.com/PangJayoo/dsh-codex-native/releases) 下载 `.tgz`，在 **插件 → 添加插件** 中选择该文件。
+以后发布新版本时，插件页会直接提示，点击即可更新。也可以从 [Releases](https://github.com/PangJayoo/dsh-codex-native/releases) 下载 `.tgz` 后选择本地文件安装。
 
 安装后在一个具体的项目工作区内打开会话；不要把整个用户目录作为项目工作区。
 
