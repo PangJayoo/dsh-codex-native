@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "title": {
+    "en": "PangJayoo plugins",
+    "zh": "PangJayoo 插件"
+  },
+  "description": {
+    "en": "Install and update dsh-codex-native straight from its GitHub releases.",
+    "zh": "直接从 GitHub 发布安装和更新 dsh-codex-native。"
+  },
+  "plugins": [
+    {
+      "name": "dsh-codex-native",
+      "title": {
+        "en": "Native Codex delegation",
+        "zh": "Codex 原生委派"
+      },
+      "description": {
+        "en": "Delegate development, investigation and review tasks from DeepSeek Harness to your locally signed-in Codex, with parallel named threads, live progress, steering, cancellation and native review.",
+        "zh": "把开发、排查和评审任务从 DeepSeek Harness 委派给本机已登录的 Codex，支持并行具名线程、实时进度、轮中追加、取消和原生评审。"
+      },
+      "icon": "https://raw.githubusercontent.com/PangJayoo/dsh-codex-native/main/icon.svg",
+      "author": "PangJayoo",
+      "homepage": "https://github.com/PangJayoo/dsh-codex-native",
+      "repository": {
+        "url": "https://github.com/PangJayoo/dsh-codex-native"
+      },
+      "metadata": {
+        "keywords": ["codex", "subagent", "delegation", "chatgpt"]
+      },
+      "versions": [
+        {
+          "version": "1.0.0",
+          "publishTimestamp": 1796577106,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/PangJayoo/dsh-codex-native",
+            "commit": "04b685dac4b8582db95283ece981dd83aa2c9e57"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.5 <0.3.0"
+          }
+        }
+      ]
+    }
+  ]
+}
