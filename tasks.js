@@ -76,6 +76,18 @@ function nativeUrl(value, origins, path) {
   } catch { return false; }
 }
 
+function failureCode(error) {
+  const info = error?.codexErrorInfo;
+  const kind = typeof info === 'string' ? info : Object.keys(info ?? {})[0];
+  const message = typeof error?.message === 'string' ? error.message.slice(0, 1024) : '';
+  if (kind === 'usageLimitExceeded' || /usage[_ ]limit|quota exceeded/i.test(message)) return 'QUOTA';
+  if (kind === 'rateLimitExceeded' || /rate[_ ]limit|too many requests/i.test(message)) return 'RATE_LIMIT';
+  if (kind === 'contextWindowExceeded' || /context[_ ]window/i.test(message)) return 'CONTEXT_LIMIT';
+  if (kind === 'unauthorized') return 'AUTH';
+  if (/^(responseStream|httpConnection|responseTooMany)/.test(kind) || /stream disconnected/i.test(message)) return 'STREAM';
+  return 'TURN_FAILED';
+}
+
 function workspaceSandbox(cwd) {
   return {
     type: 'workspaceWrite', writableRoots: [cwd], networkAccess: false,
@@ -91,14 +103,13 @@ function verifyThread(result, task, approvalPolicy) {
   check(typeof thread.id === 'string' && thread.id.length > 0 && thread.id.length <= 256 &&
     (!task.row.threadId || thread.id === task.row.threadId), 'THREAD', 'App-server thread did not match task');
   check(!task.resume || thread.status?.type === 'idle', 'THREAD', 'Saved thread is not idle');
-  const workspace = task.mode !== 'read-only';
-  check(result.approvalPolicy === approvalPolicy && result.approvalsReviewer === 'user' &&
-    (sandbox?.networkAccess ?? false) === false &&
-    (workspace
-      ? sandbox?.type === 'workspaceWrite' && sandbox.excludeSlashTmp === true &&
+  const sandboxMatches = task.mode === 'danger-full-access' ? sandbox?.type === 'dangerFullAccess'
+    : (sandbox?.networkAccess ?? false) === false && (task.mode === 'read-only' ? sandbox?.type === 'readOnly'
+      : sandbox?.type === 'workspaceWrite' && sandbox.excludeSlashTmp === true &&
         sandbox.excludeTmpdirEnvVar === true && Array.isArray(sandbox.writableRoots) &&
-        sandbox.writableRoots.every(root => root === task.cwd)
-      : sandbox?.type === 'readOnly'), 'SANDBOX', 'App-server permission policy did not match task');
+        sandbox.writableRoots.every(root => root === task.cwd));
+  check(result.approvalPolicy === approvalPolicy && result.approvalsReviewer === 'user' && sandboxMatches,
+    'SANDBOX', 'App-server permission policy did not match task');
   check(typeof model === 'string' && /^[\w.-]{1,128}$/u.test(model),
     'MODEL', 'App-server did not return a valid model');
   return { threadId: thread.id, model };
@@ -147,7 +158,7 @@ export class CodexTasks {
   }
 
   async run({ owner, name, cwd, prompt, mode = 'read-only', review, resume = false,
-    onProgress, onApproval, signal } = {}) {
+    allowModeChange = false, onProgress, onApproval, signal } = {}) {
     check(!this.#closing, 'CLOSED', 'Task runner is closed');
     checkKey(owner);
     checkKey(name);
@@ -160,7 +171,7 @@ export class CodexTasks {
     check(this.#active.size < this.#maxConcurrent, 'CAPACITY', 'Task capacity reached');
     const target = review === undefined ? undefined : reviewTarget(review);
     const task = {
-      owner, name, cwd, mode: target ? 'read-only' : mode, resume, target, onProgress, onApproval,
+      owner, name, cwd, mode: target ? 'read-only' : mode, resume, target, allowModeChange, onProgress, onApproval,
       userInput: target ? undefined : input(prompt), control: new AbortController(),
       approvals: new AbortController(), text: '', truncated: false,
     };
@@ -187,7 +198,7 @@ export class CodexTasks {
       }
       signal.throwIfAborted();
       check(verified, 'CWD', 'A verified canonical workspace is required');
-      task.row = this.#state.claim({ owner, name, cwd, mode, resume, maxConcurrent: this.#maxConcurrent });
+      task.row = this.#state.claim({ owner, name, cwd, mode, resume, allowModeChange: task.allowModeChange, maxConcurrent: this.#maxConcurrent });
       this.#update(task.row);
       this.#progress(task, resume ? 'Restoring the saved Codex thread' : 'Starting Codex');
       task.priorResult = { text: task.row.text, truncated: task.row.truncated };
@@ -211,10 +222,11 @@ export class CodexTasks {
         nativeUrl(config.chatgpt_base_url, ['https://chatgpt.com', 'https://chat.openai.com'], '/backend-api') &&
         nativeUrl(config.openai_base_url, ['https://api.openai.com'], '/v1'),
       'PROVIDER', 'The task requires the native OpenAI route');
+      const sandbox = mode === 'interactive' ? 'workspace-write' : mode;
       const settings = {
-        cwd, sandbox: mode === 'read-only' ? mode : 'workspace-write',
+        cwd, sandbox,
         approvalPolicy, approvalsReviewer: 'user',
-        ...(mode !== 'read-only' && { config: { sandbox_workspace_write: {
+        ...(sandbox === 'workspace-write' && { config: { sandbox_workspace_write: {
           writable_roots: [], network_access: false, exclude_slash_tmp: true, exclude_tmpdir_env_var: true,
         } } }),
       };
@@ -229,7 +241,8 @@ export class CodexTasks {
         ? await this.#request(task, 'review/start', { threadId: task.row.threadId, target, delivery: 'inline' })
         : await this.#request(task, 'turn/start', {
           threadId: task.row.threadId, input: task.userInput, cwd, approvalPolicy, approvalsReviewer: 'user',
-          sandboxPolicy: mode === 'read-only' ? { type: 'readOnly', networkAccess: false } : workspaceSandbox(cwd),
+          sandboxPolicy: sandbox === 'danger-full-access' ? { type: 'dangerFullAccess' }
+            : sandbox === 'read-only' ? { type: 'readOnly', networkAccess: false } : workspaceSandbox(cwd),
         });
       if (target) check(started?.reviewThreadId === task.row.threadId, 'THREAD', 'Review thread did not match task');
       const turn = started?.turn;
@@ -242,7 +255,7 @@ export class CodexTasks {
       if (turn.status !== 'inProgress') this.#completeTurn(task, turn);
       else if (task.earlyTurn?.id === turnId) this.#completeTurn(task, task.earlyTurn);
       const status = await untilAbort(completed, signal);
-      return await this.#finalize(task, status, status === 'failed' ? 'TURN_FAILED' : null);
+      return await this.#finalize(task, status, status === 'failed' ? task.failure : null);
     } catch (error) {
       if (!task.row) throw error;
       const failure = signal.aborted ? signal.reason : error;
@@ -277,6 +290,7 @@ export class CodexTasks {
       return;
     }
     if (!task.finishTurn || task.completed || params?.threadId !== task.row.threadId) return;
+    if (method === 'error' && params.turnId === task.turnId && !params.willRetry) task.failure = failureCode(params.error);
     if (method === 'turn/started') {
       // Inline review may announce the internal reviewer under a different turn ID.
       if (!task.target && !this.#bindTurn(task, params.turn?.id)) this.#stop(task, 'TURN', 'App-server turn did not match task');
@@ -292,7 +306,7 @@ export class CodexTasks {
       if (task.turnId && turn?.id === task.turnId) this.#completeTurn(task, turn);
       else if (!task.turnId && typeof turn?.id === 'string' && turn.id.length <= 256) {
         // Hold only the ID and terminal data while the start RPC is still pending.
-        task.earlyTurn = { id: turn.id, status: turn.status, items: this.#terminalItems(turn, task.target) };
+        task.earlyTurn = { id: turn.id, status: turn.status, error: turn.error, items: this.#terminalItems(turn, task.target) };
       }
       return;
     }
@@ -313,15 +327,20 @@ export class CodexTasks {
       }
       if (kind === 'mcpToolCall') this.#progress(task, 'Codex is using an MCP tool');
     } else if (method === 'item/completed') {
+      if (kind === 'commandExecution') {
+        const exit = params.item.exitCode;
+        this.#progress(task, `Command: ${params.item.status ?? 'finished'}${Number.isInteger(exit) ? ` (exit ${exit})` : ''}`);
+      }
+      if (kind === 'fileChange') this.#progress(task, `Files: ${params.item.changes?.length ?? 0} (${params.item.status ?? 'finished'})`);
       this.#item(task, params.item);
     } else if (!task.target && method === 'item/agentMessage/delta' && typeof params.delta === 'string') {
-      this.#output(task, params.itemId, params.delta, true);
+      this.#progress(task, 'Codex is responding');
     }
   }
 
   #terminalItems(turn, target) {
     if (!Array.isArray(turn.items)) return [];
-    const item = turn.items.findLast(value => value?.type === (target ? 'exitedReviewMode' : 'agentMessage'));
+    const item = turn.items.findLast(value => value?.type === (target ? 'exitedReviewMode' : 'agentMessage') && value.phase !== 'commentary');
     if (!item) return [];
     const payload = target ? 'review' : 'text';
     const value = item[payload];
@@ -330,15 +349,17 @@ export class CodexTasks {
 
   #item(task, item) {
     if (task.target && item?.type === 'exitedReviewMode') this.#output(task, item.id, item.review);
-    if (!task.target && item?.type === 'agentMessage') this.#output(task, item.id, item.text);
+    if (!task.target && item?.type === 'agentMessage') {
+      if (item.phase === 'commentary') {
+        if (typeof item.text === 'string') this.#progress(task, `Codex: ${item.text.slice(0, 280)}`);
+      } else this.#output(task, item.id, item.text);
+    }
   }
 
-  #output(task, itemId, text, delta = false) {
+  #output(task, itemId, text) {
     if (typeof itemId !== 'string' || !itemId || itemId.length > 256 || typeof text !== 'string') return;
-    const prefix = delta && task.itemId === itemId ? task.text : '';
-    task.truncated = (delta && task.itemId === itemId && task.truncated) || prefix.length + text.length > MAX_TEXT;
-    task.itemId = itemId;
-    task.text = prefix + text.slice(0, MAX_TEXT - prefix.length);
+    task.truncated = text.length > MAX_TEXT;
+    task.text = text.slice(0, MAX_TEXT);
     this.#progress(task, task.target ? 'Codex review output received' : 'Codex is responding');
   }
 
@@ -356,6 +377,7 @@ export class CodexTasks {
       return;
     }
     for (const item of this.#terminalItems(turn, task.target)) this.#item(task, item);
+    if (status === 'failed') task.failure = turn.error ? failureCode(turn.error) : task.failure ?? 'TURN_FAILED';
     task.completed = true;
     task.approvals.abort();
     task.finishTurn(status);
@@ -371,8 +393,11 @@ export class CodexTasks {
     if (signal.aborted || task.mode !== 'interactive' || !task.turnId || !task.onApproval ||
         params?.threadId !== task.row.threadId || params.turnId !== task.turnId ||
         typeof params.itemId !== 'string' || !params.itemId) return decline;
-    if (method === commandApproval && (params.networkApprovalContext != null ||
-        (params.cwd != null && !inside(task.cwd, params.cwd)))) return decline;
+    const network = params.networkApprovalContext;
+    if (method === commandApproval && params.cwd != null && !inside(task.cwd, params.cwd)) return decline;
+    if (network != null && (method !== commandApproval || typeof network.host !== 'string' ||
+        !/^[a-z0-9.:[\]_-]{1,255}$/i.test(network.host) || typeof network.protocol !== 'string' ||
+        !/^[a-z0-9_-]{1,32}$/i.test(network.protocol))) return decline;
     if (method === fileApproval && params.grantRoot != null) return decline;
     try {
       if (method === commandApproval && params.cwd != null && !inside(task.cwd, await realpath(params.cwd))) {
@@ -428,11 +453,11 @@ export class CodexTasks {
         }
       }
     }
-    const keepPrior = status !== 'completed' && task.priorResult?.text;
+    const keepPrior = status !== 'completed';
     const final = this.#state.save({
       ...task.row, status, error, turnId: task.turnId ?? task.row.turnId ?? null,
-      text: keepPrior ? task.priorResult.text : task.text,
-      truncated: keepPrior ? task.priorResult.truncated : task.truncated,
+      text: keepPrior ? task.priorResult?.text ?? '' : task.text,
+      truncated: keepPrior ? Boolean(task.priorResult?.truncated) : task.truncated,
     });
     this.#update(final);
     return final;
