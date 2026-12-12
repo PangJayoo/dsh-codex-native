@@ -330,3 +330,25 @@ test('does not resend a turn after app-server exits mid-run', async t => {
   assert.equal(f.calls.filter(call => call.method === 'turn/start').length, 1);
   await assert.rejects(f.run(), { code: 'EXISTS' });
 });
+
+test('reports failure categories without persisting commentary, drafts or raw errors', async t => {
+  for (const [info, code] of [['usageLimitExceeded', 'QUOTA'], ['rateLimitExceeded', 'RATE_LIMIT'],
+    ['contextWindowExceeded', 'CONTEXT_LIMIT'], [{ responseStreamDisconnected: {} }, 'STREAM']]) {
+    const f = setup(t);
+    const progress = [];
+    const run = f.run({ onProgress: event => progress.push(event.summary) });
+    await waitFor(() => f.calls.some(call => call.method === 'turn/start'));
+    const server = f.servers[0];
+    const item = { id: 'a', type: 'agentMessage', phase: 'commentary', text: 'checking files' };
+    server.notify('item/completed', { item });
+    server.notify('item/agentMessage/delta', { itemId: 'b', delta: 'draft' });
+    server.notify('turn/completed', { turn: { id: server.turnId, status: 'failed', items: [item],
+      error: { codexErrorInfo: info, message: 'private diagnostic' } } });
+    const row = await run;
+    assert.equal(row.error, code);
+    assert.ok(row.diagnostic);
+    assert.equal(row.text, '');
+    assert.ok(progress.includes('Codex: checking files'));
+    assert.doesNotMatch(JSON.stringify(row), /private diagnostic|checking files|draft/);
+  }
+});

@@ -10,7 +10,7 @@ export class TaskError extends Error {
   }
 }
 
-export const taskModes = ['read-only', 'workspace-write', 'interactive'];
+export const taskModes = Object.freeze(['read-only', 'workspace-write', 'interactive', 'danger-full-access']);
 
 const diagnostics = {
   ACCOUNT: 'Verified ChatGPT authentication is required.',
@@ -29,6 +29,11 @@ const diagnostics = {
   THREAD: 'Could not verify the saved thread.',
   TIMEOUT: 'Task timed out.',
   TURN: 'Could not verify the app-server turn.',
+  QUOTA: 'Codex 使用额度已耗尽，请待额度恢复后续聊。',
+  RATE_LIMIT: 'Codex 请求过于频繁，请稍后重试。',
+  CONTEXT_LIMIT: 'Codex 上下文已满，请精简输入或新建线程。',
+  STREAM: 'Codex 响应流中断，请检查网络后续聊。',
+  AUTH: 'Codex 身份验证失败，请检查 ChatGPT 登录状态。',
   TURN_FAILED: 'Codex reported a failed turn.',
 };
 
@@ -116,7 +121,7 @@ export class TaskState {
     `).all(owner).map(row => this.#snapshot(row)));
   }
 
-  claim({ owner, name, cwd, mode, resume, maxConcurrent }) {
+  claim({ owner, name, cwd, mode, resume, allowModeChange = false, maxConcurrent }) {
     return this.#access(() => {
       this.#db.exec('BEGIN IMMEDIATE');
       try {
@@ -126,7 +131,7 @@ export class TaskState {
         if (!row && resume) throw new TaskError('NOT_FOUND', 'Unknown task');
         if (resume && !row.thread_id) throw new TaskError('NO_THREAD', 'Task has no verified thread to resume');
         if (row && row.cwd !== cwd) throw new TaskError('CWD', 'Task workspace cannot change');
-        if (row && taskModes.indexOf(mode) > taskModes.indexOf(row.mode)) {
+        if (row && !(resume && allowModeChange) && taskModes.indexOf(mode) > taskModes.indexOf(row.mode)) {
           throw new TaskError('MODE', 'A resumed task cannot increase its access mode');
         }
         const activePids = this.#db.prepare('SELECT pid FROM tasks WHERE pid IS NOT NULL').all();

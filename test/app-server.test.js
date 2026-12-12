@@ -322,7 +322,7 @@ test('bounds close and kills a TERM-resistant CLI and descendant', async t => {
     process.on('SIGTERM', () => {});
     const child = spawn(process.execPath, ['-e',
       'process.on("SIGTERM", () => {}); console.log("ready"); setTimeout(() => {}, 10000);',
-    ], { env: {}, stdio: ['ignore', 'pipe', 'ignore'] });
+    ], { env: process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}, stdio: ['ignore', 'pipe', 'ignore'] });
     child.stdout.once('data', () => send({ id, result: [process.pid, child.pid] }));
   `);
   await server.start();
