@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Codex 原生委派",
-    "description": "DSH 负责规划与验收，本机已登录的 Codex 在独立的具名线程中执行。随时查看后台进度，重启后续接原线程。用 /codex-native 查看、纠偏或停止任务，不需要调用模型。"
+    "description": "在 DSH 中委派本机 Codex 执行开发和只读评审。支持多目录工作区、后台进度与重启续聊。用 /codex-native doctor 检查 CLI、登录方式和当前权限，无需调用模型。"
   }
 }

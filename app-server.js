@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { addAbortListener } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
+import manifest from './package.json' with { type: 'json' };
 
 const MIN_MINOR = 170;
 const MAX_FRAME = 8 * 1024 * 1024;
@@ -56,6 +57,7 @@ export class CodexServer {
   #pending = new Map();
   #incoming = new Map();
   #nextId = 0;
+  #version;
   #partial = Buffer.alloc(0);
   #partialLength = 0;
   #decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -63,6 +65,8 @@ export class CodexServer {
   constructor({ bin, cwd, env = {}, onEvent, onRequest, onClose }) {
     this.#options = { bin, cwd, env, onEvent, onRequest, onClose };
   }
+
+  get version() { return this.#version; }
 
   async start() {
     if (this.#state === 'closed') throw this.#terminalError;
@@ -112,13 +116,14 @@ export class CodexServer {
       });
 
       const result = await this.#call('initialize', {
-        clientInfo: { name: 'dsh', title: 'DSH', version: '1.0.0' },
+        clientInfo: { name: 'dsh', title: 'DSH', version: manifest.version },
       }, undefined, REQUEST_TIMEOUT);
       const agent = result?.userAgent;
       const version = typeof agent === 'string' && /^[\w.-]+\/0\.(\d{1,4})\.(\d+)(?:[-+][\w.+-]+)?(?:\s|$)/u.exec(agent);
       if (!version || Number(version[1]) < MIN_MINOR) {
         throw new CodexServerError('VERSION', `Expected a recent Codex CLI (0.${MIN_MINOR}.x or newer in the 0.x series)`);
       }
+      this.#version = '0.' + version[1] + '.' + version[2];
       // Each feature is then checked by the server's response to its own RPC, not inferred from the banner.
       await this.#write(encode({ method: 'initialized' }));
       if (this.#state === 'closed') throw this.#terminalError;

@@ -13,13 +13,14 @@ export class TaskError extends Error {
 export const taskModes = Object.freeze(['read-only', 'workspace-write', 'interactive', 'danger-full-access']);
 
 const diagnostics = {
-  ACCOUNT: 'Verified ChatGPT authentication is required.',
+  ACCOUNT: 'ChatGPT login is required. Run codex login and select ChatGPT.',
   CANCELLED: 'Task cancelled.',
   CWD: 'App-server returned a different workspace.',
   MODEL: 'App-server did not return a valid model.',
   PROVIDER: 'The task requires the native OpenAI provider. Check model_provider and endpoint overrides in Codex settings.',
   PLATFORM: 'The Codex runner requires macOS or Linux.',
   SPAWN: 'Could not start Codex. Check the executable path in plugin settings.',
+  STARTUP: 'Codex exited during initialization. Check CLI settings and write access to CODEX_HOME.',
   UNSUPPORTED: 'Codex does not support a required App Server operation. Upgrade the CLI.',
   VERSION: 'This Codex CLI is outside the plugin’s supported version range.',
   RUNTIME_EXIT: 'The task runtime exited.',
@@ -36,6 +37,10 @@ const diagnostics = {
   AUTH: 'Codex 身份验证失败，请检查 ChatGPT 登录状态。',
   TURN_FAILED: 'Codex reported a failed turn.',
 };
+
+export function diagnosticFor(code) {
+  return diagnostics[code] ?? null;
+}
 
 function ownerIsAlive(pid) {
   if (pid === null) return false;
@@ -104,7 +109,7 @@ export class TaskState {
       row.status = 'interrupted';
       row.error = 'RUNTIME_EXIT';
     }
-    return { ...row, truncated: Boolean(truncated), diagnostic: diagnostics[row.error] ?? null };
+    return { ...row, truncated: Boolean(truncated), diagnostic: diagnosticFor(row.error) };
   }
 
   status(owner, name) {
@@ -119,6 +124,18 @@ export class TaskState {
     return this.#access(() => this.#db.prepare(`
       SELECT ${columns}, pid FROM tasks WHERE owner = ? ORDER BY updated_at DESC, name
     `).all(owner).map(row => this.#snapshot(row)));
+  }
+
+  listPage(owner, offset, limit) {
+    return this.#access(() => {
+      // Avoid materializing saved answers for a list view, even in a long-lived conversation.
+      const rows = this.#db.prepare(`
+        SELECT name, mode, model, status, truncated, error, thread_id AS threadId, updated_at AS updatedAt, pid
+        FROM tasks WHERE owner = ? ORDER BY updated_at DESC, name LIMIT ? OFFSET ?
+      `).all(owner, limit, offset);
+      const { total } = this.#db.prepare('SELECT count(*) AS total FROM tasks WHERE owner = ?').get(owner);
+      return { rows: rows.map(row => this.#snapshot(row)), total };
+    });
   }
 
   claim({ owner, name, cwd, mode, resume, allowModeChange = false, maxConcurrent }) {

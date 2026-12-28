@@ -1,66 +1,18 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, realpath, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { apply } from '../index.js'
-
-const standIn = `
-import assert from 'node:assert/strict';
-import { createInterface } from 'node:readline';
-const send = (value) => console.log(JSON.stringify(value));
-const t = 'native-thread'; const turn = 'native-turn';
-let settings;
-const done = (text) => {
-  send({method:'item/completed',params:{threadId:t,turnId:turn,item:{type:'agentMessage',id:'msg',text}}});
-  send({method:'turn/completed',params:{threadId:t,turn:{id:turn,status:'completed',items:[]}}});
-};
-for await (const line of createInterface({input:process.stdin})) {
-  const { id, method, params, result } = JSON.parse(line);
-  if (id === 'approval') { done(result?.decision); continue; }
-  if (method === 'initialized') continue;
-  let value;
-  if (method === 'initialize') value = {userAgent:'dsh/0.173.0'};
-  if (method === 'account/read') value = {requiresOpenaiAuth:true,account:{type:'chatgpt'}};
-  if (method === 'config/read') value = {config:{}};
-  if (method === 'thread/start' || method === 'thread/resume') {
-    settings = params;
-    value = {cwd:params.cwd,model:'gpt-fixture',modelProvider:'openai',approvalPolicy:params.approvalPolicy,
-      approvalsReviewer:'user',thread:{id:t,cwd:params.cwd,modelProvider:'openai',status:{type:'idle'}},
-      sandbox:params.sandbox === 'workspace-write' ? {type:'workspaceWrite',excludeSlashTmp:true,excludeTmpdirEnvVar:true,writableRoots:[]}
-        : {type:params.sandbox === 'danger-full-access' ? 'dangerFullAccess' : 'readOnly'}};
-  }
-  if (method === 'review/start') {
-    assert.equal(settings.sandbox, 'read-only');
-    send({id,result:{reviewThreadId:t,turn:{id:turn,status:'inProgress'}}});
-    const item={type:'exitedReviewMode',id:'review',review:JSON.stringify(params.target)};
-    send({method:'turn/completed',params:{threadId:t,turn:{id:turn,status:'completed',items:[item]}}});
-    continue;
-  }
-  if (method === 'turn/start') value = {turn:{id:turn,status:'inProgress'}};
-  if (!value) process.exit(9);
-  send({id,result:value});
-  if (method === 'turn/start') {
-    send({method:'turn/started',params:{threadId:t,turn:{id:turn}}});
-    assert.equal(params.approvalPolicy, settings.approvalPolicy);
-    assert.equal(params.sandboxPolicy.type, {'read-only':'readOnly','workspace-write':'workspaceWrite','danger-full-access':'dangerFullAccess'}[settings.sandbox]);
-    if (settings.approvalPolicy === 'on-request') send({id:'approval',method:'item/commandExecution/requestApproval',params:{threadId:t,turnId:turn,itemId:'cmd',cwd:params.cwd,command:'echo test'}});
-    else done(params.input[0].text);
-  }
-}
-`
+import { fakeCodex } from './fake-codex.mjs'
 
 async function fixture(t, config = {}) {
   const dir = await mkdtemp(join(await realpath(tmpdir()), 'dsh-codex-host-'))
+  const started = Promise.withResolvers()
   const cwd = join(dir, 'workspace')
   await mkdir(cwd)
-  const bin = join(dir, 'codex-fixture')
-  // Native shell wrapper preserves executable paths containing spaces.
-  const shQuote = value => `'${value.replaceAll("'", "'\\''")}'`
-  const electron = process.versions.electron ? 'ELECTRON_RUN_AS_NODE=1 ' : ''
-  await writeFile(bin, `#!/bin/sh\n${electron}exec ${shQuote(process.execPath)} "$0.mjs" "$@"\n`, { mode: 0o700 })
-  await writeFile(`${bin}.mjs`, standIn)
-  const output = [], undo = [], jobs = [], progress = [], prompts = [], approvals = [], waiters = []
+  const bin = await fakeCodex(dir)
+  const specs = [], output = [], undo = [], jobs = [], progress = [], prompts = [], approvals = [], waiters = []
   let tool, command
   let policy = 'ask'
   let hostMode = 'danger-full-access'
@@ -78,18 +30,26 @@ async function fixture(t, config = {}) {
     workingDirectory: { ensure: async () => cwd },
     jobs: { start(spec) {
       const id = `codex-native-${jobs.length}`
-      const hooks = spec.run({ id, append: text => output.push(text), updateProgress: text => progress.push(text) })
+      const hooks = spec.run({ id, append: text => output.push(text), updateProgress(text) {
+        progress.push(text)
+        if (text === 'Codex turn started') started.resolve()
+      } })
+      specs.push(spec)
       jobs.push(hooks)
       return id
     }, wait(id) { waiters.push(id); return jobs.at(-1).done } },
     effect: generate => undo.push(...generate()),
   }
   apply(ctx, { stateDirectory: join(dir, 'state'), codexPath: bin, ...config })
-  t.after(async () => { for (const dispose of undo.reverse()) await dispose() })
+  t.after(async () => {
+    for (const dispose of undo.reverse()) await dispose()
+    await rm(dir, { recursive: true, force: true })
+  })
   const agent = { session: { id: 'owner' } }
-  return { tool, command, output, jobs, progress, prompts, approvals, waiters, setPolicy: value => { policy = value },
+  return { tool, command, dir, cwd, ctx, services, specs, output, jobs, progress, prompts, approvals, waiters,
+    started: started.promise, setPolicy: value => { policy = value },
     setHostMode: value => { hostMode = value },
-    async run(args) { return JSON.parse(await tool.execute(args, { agent, callId: 'call', signal: new AbortController().signal })) },
+    async run(args, exec) { return JSON.parse(await tool.execute(args, { agent, callId: 'call', signal: new AbortController().signal, ...exec })) },
     slash: rawInput => command.handler({ agent, rawInput, signal: new AbortController().signal }) }
 }
 
@@ -228,4 +188,221 @@ test('prefers native Codex and routes slash reviews to read-only review/start', 
   assert.equal((await f.slash('review bad --base')).kind, 'error')
   await assert.rejects(f.run({ action: 'review', name: 'bad', commit: 'abcd', base: 'main' }), /one review target/)
   assert.equal(f.jobs.length, 4)
+})
+
+test('DSH multi-directory tasks bind only the selected project and recheck grants for every follow-up', { timeout: 8000 }, async t => {
+  const f = await fixture(t)
+  const other = join(f.dir, 'other project')
+  await mkdir(other)
+  let grants = [join(f.dir, 'stale'), other]
+  f.services.sandboxPolicy.resolve = () => ({ mode: 'workspace-write', workspaceRoot: f.cwd, additionalWritableRoots: grants })
+  const start = await f.slash('start second --cwd "../other project" --mode workspace-write wait for steering')
+  assert.equal(start.kind, 'success')
+  await f.started
+  assert.equal((await f.run({ action: 'status', name: 'second' })).cwd, other)
+  grants = []
+  assert.equal((await f.slash('steer second new instructions')).kind, 'error')
+  grants = [other]
+  assert.equal((await f.run({ action: 'steer', name: 'second', prompt: 'only this delta' })).status, 'steered')
+  assert.equal((await f.jobs[0].done).status, 'completed')
+  assert.equal((await f.run({ action: 'result', name: 'second' })).text, 'only this delta')
+  grants = []
+  await assert.rejects(f.run({ action: 'resume', name: 'second', prompt: 'try again' }), /allowed project/)
+  await assert.rejects(f.run({ action: 'resume', name: 'second', cwd: f.cwd, prompt: 'try again' }), /different working directory/)
+  await assert.rejects(f.run({ action: 'review', name: 'other', cwd: other }), /allowed project/)
+  assert.equal(f.jobs.length, 1)
+  grants = [other]
+  assert.equal((await f.slash("review rev --base main --cwd '../other project'")).kind, 'success')
+  assert.equal((await f.jobs.at(-1).done).status, 'completed')
+  assert.equal((await f.run({ action: 'status', name: 'rev' })).cwd, other)
+  assert.equal((await f.run({ action: 'resume', name: 'second', prompt: 'continued' })).mode, 'workspace-write')
+  assert.equal((await f.jobs.at(-1).done).status, 'completed')
+})
+
+test('directory grants cannot follow symlinks or allow escapes from a selected project', async t => {
+  const f = await fixture(t)
+  const link = join(f.dir, 'linked')
+  const outside = join(f.dir, 'outside')
+  await mkdir(outside)
+  await symlink(outside, link)
+  await symlink(outside, join(f.cwd, 'escape'))
+  f.services.sandboxPolicy.resolve = () => ({ mode: 'workspace-write', workspaceRoot: f.cwd, additionalWritableRoots: [link, '/'] })
+  for (const cwd of [link, 'escape', outside]) {
+    await assert.rejects(f.run({ action: 'start', name: 'invalid', cwd, prompt: 'test' }), /allowed project/)
+  }
+  assert.equal(f.jobs.length, 0)
+})
+
+test('remote selection or removal of local access blocks execution, but an owner can still cancel', async t => {
+  const f = await fixture(t)
+  const args = { action: 'start', name: 'stay', prompt: 'wait for steering', mode: 'read-only' }
+  const remote = { id: 'remote', cwd: f.cwd }
+  await assert.rejects(f.run(args, { host: remote }), /local machine/)
+  f.services.execHostPolicy = { allowedHosts: () => [{ kind: 'exec-host', ...remote }] }
+  await assert.rejects(f.run(args), /local machine/)
+  f.services.execHostPolicy = { allowedHosts: () => [{ kind: 'local' }] }
+  await f.run(args)
+  f.ctx.workingDirectory.host = () => remote
+  assert.equal((await f.slash('review remote')).kind, 'error')
+  assert.equal((await f.slash('steer stay continue')).kind, 'error')
+  assert.equal((await f.run({ action: 'cancel', name: 'stay' })).status, 'interrupted')
+  assert.equal((await f.jobs[0].done).status, 'killed')
+  assert.equal(f.jobs.length, 1)
+  assert.equal((await f.run({ action: 'status', name: 'stay' })).error, 'CANCELLED')
+})
+
+test('admission rejects busy, duplicate, missing thread and over-capacity before returning a job id', async t => {
+  const f = await fixture(t, { maxConcurrent: 1 })
+  const request = { action: 'start', name: 'unique', prompt: 'first', mode: 'read-only' }
+  await f.run(request)
+  assert.equal((await f.run({ action: 'status', name: 'unique' })).status, 'running')
+  assert.equal((await f.jobs[0].done).status, 'completed')
+  await assert.rejects(f.run(request), { code: 'EXISTS' })
+  await assert.rejects(f.run({ ...request, action: 'resume', name: 'missing' }), { code: 'NOT_FOUND' })
+  const active = { ...request, name: 'active', prompt: 'wait for steering' }
+  await f.run(active)
+  await assert.rejects(f.run(active), { code: 'BUSY' })
+  await assert.rejects(f.run({ ...request, name: 'overflow' }), { code: 'CAPACITY' })
+  assert.equal(f.jobs.length, 2)
+  f.jobs[1].cancel()
+  assert.equal((await f.jobs[1].done).status, 'killed')
+  assert.equal((await f.run({ action: 'list' })).total, 2)
+})
+
+test('uses effective approval policy and does not turn delegated Auto into full access', async t => {
+  const f = await fixture(t)
+  f.services.approval.effectivePolicy = () => 'never'
+  f.services.permissionPresets = { current: () => 'auto' }
+  const request = { action: 'start', name: 'limit', prompt: 'work' }
+  assert.equal((await f.run(request)).mode, 'workspace-write')
+  assert.equal((await f.jobs[0].done).status, 'completed')
+  assert.equal(f.approvals.length, 0)
+  f.services.permissionPresets.current = () => 'full'
+  f.ctx.workingDirectory.ensure = async () => { f.setHostMode('read-only'); return f.cwd }
+  assert.equal((await f.run({ ...request, action: 'resume' })).mode, 'read-only')
+  assert.equal((await f.jobs[1].done).status, 'completed')
+})
+
+test('bad executable is diagnosed without exposing local spawn errors or registering a second job', async t => {
+  const f = await fixture(t, { codexPath: '/nonexistent/codex-fixture-secret' })
+  const check = JSON.parse((await f.slash('doctor')).text)
+  assert.equal(check.ready, false)
+  assert.equal(check.error, 'SPAWN')
+  assert.doesNotMatch(JSON.stringify(check), /fixture-secret/)
+  await f.slash('start missing test')
+  const failed = await f.jobs[0].done
+  assert.equal(failed.status, 'failed')
+  assert.match(failed.detail, /executable path/)
+  const row = await f.run({ action: 'status', name: 'missing' })
+  assert.equal(row.error, 'SPAWN')
+  assert.equal(row.resumable, false)
+  assert.doesNotMatch(JSON.stringify([row, failed]), /fixture-secret/)
+  await assert.rejects(f.run({ action: 'resume', name: 'missing', prompt: 'retry' }), { code: 'NO_THREAD' })
+  assert.equal(f.jobs.length, 1)
+})
+
+test('doctor uses the selected project and current permission ceiling without recording a task', async t => {
+  const f = await fixture(t)
+  await mkdir(join(f.cwd, 'subdir'))
+  const report = JSON.parse((await f.slash('doctor --cwd subdir')).text)
+  assert.equal(report.cwd, join(f.cwd, 'subdir'))
+  assert.equal(report.ready, true)
+  assert.equal(report.mode, 'workspace-write')
+  assert.equal(report.cliVersion, '0.180.0')
+  assert.equal(report.account, 'chatgpt')
+  assert.equal((await f.run({ action: 'doctor' })).mode, 'interactive')
+  assert.equal((await f.slash('doctor --cwd ..')).kind, 'error')
+  assert.equal((await f.slash('doctor text')).kind, 'error')
+  assert.equal(f.jobs.length, 0)
+  assert.equal(f.approvals.length, 0)
+  assert.equal((await f.run({ action: 'list' })).total, 0)
+})
+
+test('job titles, PTC call identity and paged results preserve Unicode and avoid leaking the prompt into the heading', async t => {
+  const f = await fixture(t)
+  const prompt = 'a'.repeat(2999) + '🌊' + '尾部'
+  const args = { action: 'start', name: 'unicode', description: '检查\n分页', mode: 'read-only', prompt }
+  await f.run(args, { callId: 'ptc-child', rootCallId: 'model-call' })
+  assert.equal(f.specs[0].description, 'Codex · unicode · 检查 分页')
+  assert.deepEqual(f.specs[0].toolCall, { callId: 'ptc-child', rootCallId: 'model-call' })
+  assert.equal(f.tool.presentCall(args).title, 'Codex · start · unicode')
+  assert.equal(f.tool.presentCall({ action: 'missing' }), undefined)
+  await f.jobs[0].done
+  const first = await f.run({ action: 'result', name: 'unicode' })
+  assert.equal(first.next, 2999)
+  const last = JSON.parse((await f.slash('result unicode ' + first.next)).text)
+  assert.equal(first.text + last.text, prompt)
+  assert.equal(last.text, '🌊尾部')
+  for (const offset of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+    await assert.rejects(f.run({ action: 'list', offset }), /offset/)
+    await assert.rejects(f.run({ action: 'result', name: 'unicode', offset }), /offset/)
+  }
+})
+
+test('malformed slash options never become prompts under the default permissions', async t => {
+  const f = await fixture(t)
+  f.setPolicy('never')
+  for (const line of [
+    'start unsafe --mode read-only', 'start unsafe --mode', 'start unsafe --mode typo go',
+    'start unsafe --mode read-only --mode inherit go', 'start unsafe --cwd "no end text',
+    'start unsafe --unknown things', 'resume unsafe --cwd . go', 'review rev --base main extra',
+    'review rev --base main --commit 1234', 'review rev --base -x', 'review rev --commit ...',
+    'list 1.2', 'list -1', 'status x extra', 'cancel x extra', 'start',
+  ]) assert.equal((await f.slash(line)).kind, 'error', line)
+  assert.equal(f.jobs.length, 0)
+  const first = await f.slash('start literal --mode read-only -- --mode literal\n第二行')
+  assert.equal(first.kind, 'success')
+  await f.jobs[0].done
+  assert.equal((await f.run({ action: 'result', name: 'literal' })).text, '--mode literal\n第二行')
+})
+
+test('plan mode limits new tasks and follow-ups until the host has actually exited planning', async t => {
+  const f = await fixture(t)
+  f.setPolicy('never')
+  let plan = { active: true, pending: false }
+  f.services.planMode = { get: () => plan }
+  const request = { action: 'start', name: 'plan', prompt: 'inspect' }
+  assert.equal((await f.run(request)).mode, 'read-only')
+  await f.jobs[0].done
+  plan = { active: false, pending: true }
+  await assert.rejects(f.run({ ...request, action: 'resume', mode: 'workspace-write' }), /session policy/)
+  plan = { active: false }
+  assert.equal((await f.run({ ...request, action: 'resume' })).mode, 'danger-full-access')
+  await f.jobs[1].done
+  assert.equal(f.approvals.length, 0)
+})
+
+test('an approval is declined if session access was reduced while the question was open', async t => {
+  const f = await fixture(t)
+  f.services.approval.request = async () => {
+    f.setHostMode('read-only')
+    return 'allowed-once'
+  }
+  const result = await f.run({ action: 'start', name: 'restricted', prompt: 'work' })
+  assert.equal(result.mode, 'interactive')
+  assert.equal(result.text, 'decline')
+})
+
+test('list paginates within the current session and never includes saved answers', async t => {
+  const f = await fixture(t)
+  const { TaskState } = await import('../state.js')
+  const state = new TaskState(join(f.dir, 'state'))
+  try {
+    for (let i = 0; i < 24; i++) {
+      const row = state.claim({ name: 'task-' + i, owner: i === 23 ? 'other' : 'owner', cwd: f.cwd,
+        mode: 'read-only', maxConcurrent: 1, resume: false })
+      state.save({ ...row, threadId: 'private-id-' + i, status: 'completed', text: 'private text' })
+    }
+  } finally { state.close() }
+  const first = await f.run({ action: 'list' })
+  assert.equal(first.total, 23)
+  assert.equal(first.tasks.length, 20)
+  assert.equal(first.next, 20)
+  const last = JSON.parse((await f.slash('list ' + first.next)).text)
+  assert.equal(last.tasks.length, 3)
+  assert.equal(last.next, undefined)
+  const rows = first.tasks.concat(last.tasks)
+  assert.equal(new Set(rows.map(row => row.name)).size, 23)
+  assert.doesNotMatch(JSON.stringify(rows), /private|task-23/)
+  assert.deepEqual(await f.run({ action: 'list', offset: 25 }), { total: 23, tasks: [] })
 })

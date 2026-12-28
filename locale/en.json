@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Native Codex delegation",
-    "description": "Plan and review in DeepSeek Harness while locally authenticated Codex executes tasks in persistent, named threads. See progress in background jobs and resume the exact thread after a restart. Use /codex-native to inspect, steer or stop a task without a model call."
+    "description": "Delegate coding and read-only reviews to local Codex in a selected DSH workspace directory. Track background jobs and resume named threads after a restart. Check the CLI, login and task access with /codex-native doctor without a model call."
   }
 }
