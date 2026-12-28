@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { CodexServer, CodexServerError } from '../app-server.js';
+import manifest from '../package.json' with { type: 'json' };
 
 const preamble = String.raw`
 import assert from 'node:assert/strict';
@@ -38,7 +39,7 @@ lines.on('line', line => {
   const { id, method, params, result, error } = JSON.parse(line);
   assert.equal(Object.hasOwn(JSON.parse(line), 'jsonrpc'), false);
   if (method === 'initialize') {
-    assert.deepEqual(params, { clientInfo: { name: 'dsh', title: 'DSH', version: '1.0.0' } });
+    assert.deepEqual(params, { clientInfo: { name: 'dsh', title: 'DSH', version: ${JSON.stringify(manifest.version)} } });
     ${agent === null ? '' : `send({ id, result: { userAgent: ${agent} } });`}
   } else if (method === 'initialized') {
     assert.equal(id, undefined);
@@ -98,6 +99,7 @@ test('handshake, explicit argv, ordered UTF-8 frames, concurrent RPCs and approv
   });
   await assert.rejects(server.request('echo'), errorCode('NOT_READY'));
   await Promise.all([server.start(), server.start()]);
+  assert.equal(server.version, '0.173.0');
   const begin = server.request('begin');
   assert.deepEqual(await server.request('echo', { ok: true }), { ok: true });
   assert.equal(await begin, 'done');

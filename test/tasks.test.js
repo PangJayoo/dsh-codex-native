@@ -223,12 +223,15 @@ test('correlates approvals, supports steering, and aborts outstanding approval o
   for (const unrelated of [
     { ...valid, threadId: 'different' }, { ...valid, turnId: 'different' },
     { ...valid, cwd: '/' }, { ...valid, networkApprovalContext: {} },
+    { ...valid, kind: 'writeStdin' }, { ...valid, kind: 'humanCommand' },
+    { ...valid, additionalPermissions: { network: { enabled: true } } },
   ]) assert.deepEqual(await server.onRequest(commandApproval, unrelated), { decision: 'decline' });
   assert.equal(approvals.length, 0);
   assert.deepEqual(await server.onRequest('item/permissions/requestApproval', valid), { permissions: {}, scope: 'turn' });
   assert.deepEqual(await server.onRequest(commandApproval, valid), { decision: 'accept' });
   answer = { decision: 'acceptForSession' };
   assert.deepEqual(await server.onRequest(commandApproval, valid), { decision: 'decline' });
+  await assert.rejects(f.manager.steer('alice', 'job', 'do not send', 99), { code: 'STALE' });
   assert.deepEqual(await f.manager.steer('alice', 'job', 'adjust'), { threadId: server.threadId, turnId: server.turnId });
   const steer = f.calls.find(call => call.method === 'turn/steer');
   assert.deepEqual(steer.params, {
@@ -265,6 +268,8 @@ test('file approval requires matched in-workspace paths and rejects grants', asy
   s.notify('item/started', { item: { type: 'fileChange', id: 'pending', changes: [{ path }] } });
   assert.deepEqual(await s.onRequest(method, { ...params, grantRoot: '/' }), { decision: 'decline' });
   assert.deepEqual(await s.onRequest(method, params), { decision: 'accept' });
+  s.notify('item/completed', { item: { type: 'fileChange', id: 'pending', changes: [{ path }] } });
+  assert.deepEqual(await s.onRequest(method, params), { decision: 'decline' });
   const out = join(f.cwd, 'outside');
   symlinkSync(realpathSync(tmpdir()), out);
   s.notify('item/started', { item: { type: 'fileChange', id: 'pending', changes: [{ path: join(out, 'new-file') }] } });
@@ -351,4 +356,82 @@ test('reports failure categories without persisting commentary, drafts or raw er
     assert.ok(progress.includes('Codex: checking files'));
     assert.doesNotMatch(JSON.stringify(row), /private diagnostic|checking files|draft/);
   }
+});
+
+test('diagnostics stop before thread creation, redact configuration and leave no task state', async t => {
+  for (const code of [undefined, 'ACCOUNT', 'PROVIDER']) {
+    const f = setup(t, {}, {
+      'account/read': () => code === 'ACCOUNT' ? { requiresOpenaiAuth: true, account: null } : account,
+      'config/read': () => ({ config: { ...(code === 'PROVIDER' && { model_provider: 'private-gateway' }), api_key: 'private-key' } }),
+    });
+    const report = await f.manager.diagnose(f.cwd);
+    assert.equal(report.ready, !code);
+    assert.equal(report.error, code);
+    assert.doesNotMatch(JSON.stringify(report), /private/);
+    assert.deepEqual(f.calls.map(c => c.method), code === 'ACCOUNT' ? ['account/read'] : ['account/read', 'config/read']);
+    assert.deepEqual(await f.manager.list('alice'), []);
+    assert.equal(f.servers[0].closes, 1);
+  }
+});
+
+test('an in-flight diagnostic honours cancellation, capacity and plugin teardown', async t => {
+  for (const teardown of [true, false]) {
+    const f = setup(t, { maxConcurrent: 1 }, { 'account/read': () => new Promise(() => {}) });
+    const abort = new AbortController();
+    const pending = f.manager.diagnose(f.cwd, abort.signal);
+    await waitFor(() => f.calls.length === 1);
+    await assert.rejects(f.manager.diagnose(f.cwd), { code: 'CAPACITY' });
+    if (teardown) await f.manager.close();
+    else abort.abort();
+    assert.equal((await pending).error, 'CANCELLED');
+    assert.equal(f.servers[0].closes, 1);
+  }
+});
+
+test('captures terminal messages delivered before turn/start resolves, ignoring commentary and unrelated turns', async t => {
+  for (const [turnId, expected] of [['turn-1', 'fast answer'], ['other', '']]) {
+    const f = setup(t, {}, {
+      'turn/start': (_params, server) => {
+        server.notify('item/completed', { turnId, item: { type: 'agentMessage', id: 'answer', text: 'fast answer' } });
+        server.notify('item/completed', { item: { type: 'agentMessage', phase: 'commentary', id: 'progress', text: 'private draft' } });
+        server.finish();
+        return { turn: { id: server.turnId, status: 'inProgress' } };
+      },
+    });
+    const result = await f.run();
+    assert.equal(result.status, 'completed');
+    assert.equal(result.text, expected);
+  }
+});
+
+test('keeps an early quota diagnosis when the failed turn notification has no error details', async t => {
+  const f = setup(t, {}, {
+    'turn/start': (_params, server) => {
+      server.notify('error', { error: { codexErrorInfo: 'usageLimitExceeded', message: 'sensitive error details' }, willRetry: false });
+      server.finish('failed');
+      return { turn: { id: server.turnId, status: 'inProgress' } };
+    },
+  });
+  const result = await f.run();
+  assert.equal(result.error, 'QUOTA');
+  assert.doesNotMatch(JSON.stringify(result), /sensitive error details/);
+});
+
+test('a partial answer cannot overwrite the final answer or become one on its own', async t => {
+  const f = setup(t);
+  const progress = [];
+  const pending = f.run({ onProgress: event => progress.push(event.summary) });
+  await waitFor(() => f.calls.some(call => call.method === 'turn/start'));
+  const server = f.servers[0];
+  const partial = { type: 'agentMessage', id: 'partial', phase: 'partial_answer', text: 'intermediate' };
+  const final = { type: 'agentMessage', id: 'done', phase: 'final_answer', text: 'confirmed' };
+  server.notify('item/completed', { item: partial });
+  server.notify('item/completed', { item: final });
+  server.finish('completed', [partial]);
+  assert.equal((await pending).text, 'confirmed');
+  assert.ok(progress.includes('Codex: intermediate'));
+  const next = f.run({ resume: true });
+  await waitFor(() => f.calls.filter(call => call.method === 'turn/start').length === 2);
+  f.servers[1].finish('completed', [partial]);
+  assert.equal((await next).text, '');
 });
