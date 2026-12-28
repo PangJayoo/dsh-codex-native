@@ -22,7 +22,7 @@ function isWithin(root, candidate) {
 }
 
 async function directory(path) {
-  if (!isAbsolute(path)) throw new Error('A valid absolute workspace directory is required.')
+  if (typeof path !== 'string' || !isAbsolute(path)) throw new Error('A valid absolute workspace directory is required.')
   const canonical = await realpath(path).catch(() => null)
   if (!canonical || !(await stat(canonical).catch(() => null))?.isDirectory()) {
     throw new Error('The Codex working directory is not available.')
@@ -30,14 +30,31 @@ async function directory(path) {
   return canonical
 }
 
-export async function workspaceCwd(current, requested, allowedRoots, home = homedir()) {
+export async function workspaceCwd(current, requested, allowedRoots, { policy, mode } = {}) {
   const anchor = await directory(current)
-  const homePath = await directory(home)
-  const roots = allowedRoots.length ? await Promise.all(allowedRoots.map(directory)) : [anchor]
+  const homePath = await directory(homedir())
+  if (requested !== undefined && (typeof requested !== 'string' || !requested.trim())) {
+    throw new Error('Provide a non-empty working directory.')
+  }
   const cwd = await directory(requested ? resolve(anchor, requested) : anchor)
-  // A profile root authorizes descendants, not the home directory or a disk root.
-  if (!roots.some(root => root !== resolve(root, sep) && !isWithin(root, homePath) && isWithin(root, cwd))) {
+  const covers = root => root !== resolve(root, sep) && !isWithin(root, homePath) && isWithin(root, cwd)
+  // DSH grants extra directories by physical path. A stale grant or a symlink
+  // replacing it must never silently authorize its new destination.
+  const extra = Array.isArray(policy?.additionalWritableRoots) ? policy.additionalWritableRoots : []
+  let granted = false
+  for (const root of extra) {
+    if (typeof root === 'string' && isAbsolute(root) && covers(root) && await realpath(root).catch(() => null) === root) {
+      granted = true
+      break
+    }
+  }
+  const allowed = allowedRoots.length ? (await Promise.all(allowedRoots.map(directory))).some(covers) : covers(anchor) || granted
+  if (!allowed) {
     throw new Error('Open a project workspace or configure a specific allowed project directory.')
+  }
+  if (mode !== 'read-only' && policy?.mode === 'workspace-write' && !granted &&
+      !covers(await directory(policy.workspaceRoot))) {
+    throw new Error('The selected directory is outside the DSH writable workspace.')
   }
   return cwd
 }

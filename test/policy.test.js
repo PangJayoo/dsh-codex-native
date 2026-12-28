@@ -37,3 +37,16 @@ test('enforces real project descendants and rejects a home-as-project grant', as
   await assert.rejects(workspaceCwd(homedir(), undefined, []), /specific allowed project/)
   await assert.rejects(workspaceCwd(root, undefined, [homedir()]), /specific allowed project/)
 })
+
+test('explicit allowedRoots and the DSH workspace-write boundary both apply to an additional directory', async () => {
+  const other = await workspaceCwd(root, 'locale', [])
+  const main = await workspaceCwd(root, 'test', [])
+  const policy = { mode: 'workspace-write', workspaceRoot: main }
+  const options = { policy, mode: 'workspace-write' }
+  await assert.rejects(workspaceCwd(main, other, [other], options), /outside the DSH writable workspace/)
+  policy.additionalWritableRoots = [other]
+  await assert.rejects(workspaceCwd(main, other, [main], options), /allowed project/)
+  assert.equal(await workspaceCwd(main, other, [other], options), other)
+  assert.equal(await workspaceCwd(main, undefined, [], options), main)
+  await assert.rejects(workspaceCwd(main, '', [], options), /non-empty/)
+})
